@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act } from "./react-dom";
 import { useInstallPrompt } from "../src/install";
 import { useOnline } from "../src/online";
 

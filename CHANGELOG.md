@@ -15,6 +15,8 @@ upgrading.
 
 ## [Unreleased]
 
+## 0.2.1 — 2026-12-25
+
 ### Changed
 
 - Use Vitest, jsdom and a local React createRoot/act test harness; remove testing-library development dependencies without changing assertions or test counts.
@@ -35,6 +37,7 @@ upgrading.
 
 ### Fixed
 
+- **A first visit no longer reloads the page.** The first service worker claims the page, and that was taken for an update: the page reloaded about a second in, losing a one-time message and anything typed into a form. The page now reloads only when a new version replaces one that was already in control. Nothing to do.
 - **`CHANGELOG.md` is now in the published tarball.** `files` did not whitelist it, so npm never shipped it — and this package puts breaking changes in MINOR releases and tells you in the README to read the entry before taking one. The instruction existed for the author, who has the file, and not for the consumer, who is the only one being instructed. Nothing for you to do; the file simply arrives from this release on.
 
 ### Security

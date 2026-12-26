@@ -47,6 +47,8 @@ let registration: ServiceWorkerRegistration | null = null;
 let registerPromise: Promise<ServiceWorkerRegistration | null> | null = null;
 let controllerChangeBound = false;
 let reloading = false;
+/** The worker in control before the next `controllerchange`; null on a first visit. */
+let controlledBy: ServiceWorker | null = null;
 
 const listeners = new Set<() => void>();
 
@@ -93,8 +95,14 @@ function trackInstalling(worker: ServiceWorker | null): void {
 function bindControllerChange(): void {
   if (controllerChangeBound || typeof navigator === "undefined") return;
   controllerChangeBound = true;
+  controlledBy = navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    // Reload ONCE when the new worker takes control (after SKIP_WAITING).
+    const previous = controlledBy;
+    controlledBy = navigator.serviceWorker.controller;
+    // A first visit: the first worker claims a page that nothing controlled. It is
+    // the version already on screen, and a reload would lose what the person typed.
+    if (!previous) return;
+    // Reload ONCE when a new version replaces the one in control (after SKIP_WAITING).
     if (reloading) return;
     reloading = true;
     if (typeof window !== "undefined") window.location.reload();
@@ -131,6 +139,8 @@ export function registerFancyPwa(
   registerPromise = new Promise<ServiceWorkerRegistration | null>((resolve) => {
     const run = async () => {
       try {
+        // Before register(): the first worker can claim the page before it settles.
+        bindControllerChange();
         const reg = await navigator.serviceWorker.register(
           swUrl,
           scope ? { scope } : undefined,
@@ -140,7 +150,6 @@ export function registerFancyPwa(
         snapshot.error = null;
         if (navigator.serviceWorker.controller) snapshot.offlineReady = true;
         notify();
-        bindControllerChange();
 
         // Already have a waiting worker (updated before this load).
         if (reg.waiting && navigator.serviceWorker.controller) setWaiting(reg.waiting);
@@ -209,5 +218,6 @@ export function __resetServiceWorkerState(): void {
   registerPromise = null;
   controllerChangeBound = false;
   reloading = false;
+  controlledBy = null;
   listeners.clear();
 }

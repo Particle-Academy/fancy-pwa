@@ -41,7 +41,8 @@ key; MCP id `fancy-ui`). This package's registry entries (`package`
 
 - **`<UpdateToast>` needs a `<Toast.Provider>` ancestor** (from react-fancy).
 - **`usePwaUpdate()` never auto-reloads.** `reload()` applies the update only
-  when called: skip-waiting when a worker waits, else a hard refresh.
+  when called: skip-waiting when a worker waits, else a hard refresh. Every open tab
+  of the app then reloads. A first visit never reloads.
 - **Blade or other non-Vite hosts** must add the `<link rel="manifest">`,
   `<meta name="theme-color">` and SW registration themselves (or let
   `<FancyPwaProvider>` register the SW). See the README.

@@ -153,6 +153,10 @@ SW worker is `waiting` OR when fancy-app-update detects asset drift (its ETag
 poll). `reload()` applies the update only when you call it — SW skip-waiting
 when a worker is waiting, else a hard refresh. Agents propose; humans confirm.
 
+A page reloads when a new version replaces the one in control, once somebody
+accepts it. **Every open tab of the app reloads then**, because they share one
+service worker. A first visit never reloads.
+
 ## Blade / non-Vite hosts (manual injection)
 
 If your host serves HTML itself (Laravel blade, etc.), the plugin still emits

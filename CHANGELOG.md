@@ -15,6 +15,8 @@ upgrading.
 
 ## [Unreleased]
 
+## 0.3.1 — 2026-12-27
+
 ### Fixed
 
 - The default service-worker strategies now read this build's precache after

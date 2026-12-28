@@ -3,7 +3,7 @@
  *
  * `fancyPwa(options)` — a dependency-light Vite plugin that, on `build`:
  *   1. emits `manifest.webmanifest` from `options.manifest`,
- *   2. bundles your app's `sw.ts` (transformed via Vite's own esbuild) and
+ *   2. bundles your app's `sw.ts` (with Vite itself, apart from your app's build) and
  *      injects `self.__FANCY_PRECACHE` (the hashed asset filenames) +
  *      `self.__FANCY_VERSION` (a build hash) into it,
  *   3. injects the manifest <link>, a theme-color <meta>, and (optionally) a
@@ -18,7 +18,7 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import type { Plugin, Rollup } from "vite";
+import type { Plugin, ResolvedConfig, Rollup } from "vite";
 
 /** Minimal Web App Manifest shape (the common fields apps actually set). */
 export interface WebAppManifest {
@@ -45,7 +45,7 @@ export interface WebAppManifest {
 export interface FancyPwaPluginOptions {
   /** The web app manifest to emit. */
   manifest: WebAppManifest;
-  /** Path to your app's service-worker entry (e.g. `"resources/js/sw.ts"`). */
+  /** Your app's service-worker entry, from the Vite root (e.g. `"resources/js/sw.ts"`). */
   sw: string;
   /** Emitted SW filename. Default `"sw.js"`. */
   swDest?: string;
@@ -78,6 +78,65 @@ const PRECACHE_GLOBAL = /(__FANCY_PRECACHE=)\[(?:"(?:[^"\\]|\\.)*",?)*\]/;
 const VERSION_GLOBAL = /(__FANCY_VERSION=)"[^"]*"/;
 
 /**
+ * Bundle the app's worker source into one minified classic script, with a Vite
+ * build of its own. A classic worker can't evaluate ESM `import`s, so everything
+ * is inlined.
+ *
+ * Vite does this rather than esbuild because Vite 8 no longer installs esbuild.
+ * The app's plugins and config file stay out of it: they are written for pages,
+ * and this plugin among them would start another worker build. What the worker
+ * does share with the app is `resolve.alias`, tsconfig `paths` (Vite 8 and up)
+ * and the `import.meta.env` values.
+ */
+async function bundleWorker(sw: string, app: ResolvedConfig): Promise<string> {
+  const { build } = await import("vite");
+  const fromRoot = resolve(app.root, sw);
+  // Resolving a config can set these; the app's own build must not notice.
+  const { NODE_ENV, VITE_USER_NODE_ENV } = process.env;
+  try {
+    const result = (await build({
+      configFile: false,
+      root: app.root,
+      mode: app.mode,
+      base: app.base,
+      envDir: app.envDir,
+      envPrefix: app.envPrefix,
+      logLevel: "error",
+      publicDir: false,
+      // `tsconfigPaths` is unknown to the types, and ignored, before Vite 8.
+      resolve: { alias: app.resolve.alias, ...{ tsconfigPaths: true } },
+      // An inline config stops Vite looking for the app's PostCSS file.
+      css: { postcss: {} },
+      build: {
+        write: false,
+        emptyOutDir: false,
+        watch: null,
+        target: "es2020",
+        minify: true,
+        sourcemap: false,
+        // Nothing but the script is kept, so nothing may be split off from it.
+        assetsInlineLimit: Number.MAX_SAFE_INTEGER,
+        rollupOptions: {
+          // A path relative to the current directory worked before; keep it.
+          input: existsSync(fromRoot) ? fromRoot : resolve(sw),
+          output: { format: "iife", entryFileNames: "sw.js" },
+        },
+      },
+    })) as Rollup.RollupOutput | Rollup.RollupOutput[];
+    const { output } = Array.isArray(result) ? result[0] : result;
+    return output[0].code;
+  } finally {
+    restoreEnv("NODE_ENV", NODE_ENV);
+    restoreEnv("VITE_USER_NODE_ENV", VITE_USER_NODE_ENV);
+  }
+}
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+/**
  * The Fancy PWA Vite plugin. Heavy work runs only under `apply:"build"`.
  */
 export function fancyPwa(options: FancyPwaPluginOptions): Plugin {
@@ -98,6 +157,7 @@ export function fancyPwa(options: FancyPwaPluginOptions): Plugin {
   // aren't the client assets the browser serves — emitting the SW/manifest there
   // (or letting SSR chunk names into the precache) yields 404s. Skip it.
   let isSsr = false;
+  let app: ResolvedConfig;
   const join = (b: string, p: string): string =>
     "/" + [b.replace(/^\/+|\/+$/g, ""), p.replace(/^\/+/, "")].filter(Boolean).join("/");
 
@@ -176,26 +236,13 @@ export function fancyPwa(options: FancyPwaPluginOptions): Plugin {
           source: JSON.stringify(manifest, null, 2),
         });
 
-        // 2) BUNDLE the app SW into a single classic-worker IIFE (inlining its
-        //    imports from `/sw` etc.) via esbuild, with the precache globals
-        //    injected as a banner. transform-only would leave bare ESM `import`s
-        //    that a classic service worker can't evaluate ("script evaluation
-        //    failed"). esbuild ships with Vite, so it's resolvable in a build.
-        const esbuild = await import("esbuild");
+        // 2) The worker, with the precache globals in front. They are added to
+        //    the finished script, so they run before any of its code and no
+        //    minifier has rewritten them when writeBundle looks for them.
         const { precache, version } = globalsFor(shellFiles(bundle));
-        const built = await esbuild.build({
-          entryPoints: [sw],
-          bundle: true,
-          format: "iife",
-          platform: "browser",
-          target: "es2020",
-          minify: true,
-          write: false,
-          banner: {
-            js: `globalThis.__FANCY_PRECACHE=${precache};globalThis.__FANCY_VERSION=${version};`,
-          },
-        });
-        const code = built.outputFiles?.[0]?.text ?? "";
+        const code =
+          `globalThis.__FANCY_PRECACHE=${precache};globalThis.__FANCY_VERSION=${version};\n` +
+          (await bundleWorker(sw, app));
 
         this.emitFile({ type: "asset", fileName: swDest, source: code });
       },
@@ -236,6 +283,7 @@ export function fancyPwa(options: FancyPwaPluginOptions): Plugin {
     },
 
     configResolved(config) {
+      app = config;
       // Capture the resolved public base ("/build/" under Laravel, "/" for a
       // root SPA) so precache URLs + injected hrefs are correct on every host.
       base = config.base || "/";

@@ -46,6 +46,16 @@ key; MCP id `fancy-ui`). This package's registry entries (`package`
 - **Blade or other non-Vite hosts** must add the `<link rel="manifest">`,
   `<meta name="theme-color">` and SW registration themselves (or let
   `<FancyPwaProvider>` register the SW). See the README.
+- **`sw.js` keeps its name between builds, but its file list belongs to one
+  build.** Served from outside the build folder (the site root, say), it must be
+  copied again after every build. Serve it with `Cache-Control: no-cache`, or
+  another header that makes browsers and CDNs check it again, never `immutable`
+  or a long `max-age`. Otherwise visitors keep an old worker whose list names
+  files that are gone.
+- **The worker is bundled apart from the app's build.** It gets the app's
+  `resolve.alias` and `import.meta.env` values, but not its Vite plugins or
+  `define`. Aliases that exist only in tsconfig `paths` need Vite 8; on older
+  versions add them to `resolve.alias`.
 - The plugin does nothing in dev, so test the service worker on a `build`.
 
 ## When you build with this kit

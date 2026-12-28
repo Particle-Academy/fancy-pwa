@@ -79,13 +79,10 @@ function renameLate(): Plugin {
     generateBundle: {
       order: "post",
       handler(_options, bundle) {
-        for (const [key, item] of Object.entries(bundle)) {
+        for (const item of Object.values(bundle)) {
           if (item.fileName === "sw.js") continue;
           if (!item.fileName.endsWith(".css") && !(item.type === "chunk" && item.isEntry)) continue;
-          const next = item.fileName.replace(/(\.\w+)$/, "-renamed$1");
-          delete bundle[key];
-          item.fileName = next;
-          bundle[next] = item;
+          item.fileName = item.fileName.replace(/(\.\w+)$/, "-renamed$1");
         }
       },
     },

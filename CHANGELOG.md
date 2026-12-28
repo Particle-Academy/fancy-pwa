@@ -21,16 +21,30 @@ upgrading.
   list was read before Vite and other plugins had finished with the output, so
   it could name a file that was renamed or dropped afterwards. One known case:
   Vite 6 with `build.sourcemap` on and a CSS file as an input. The list is now
-  read last and checked against the files on disk. **What to do:** if your app's
-  worker never installs because a listed file answers 404, update this package
-  and rebuild. If you copy `sw.js` somewhere else, copy it again after every
-  build: the names in it belong to that one build.
+  read last and checked against the files on disk. **What to do:** update this
+  package and rebuild. If a listed file still answers 404, visitors are probably
+  getting `sw.js` from an earlier build: copy it again after every build if you
+  serve it from another place, and serve it with `Cache-Control: no-cache`, never
+  `immutable` or a long `max-age`. The README now says so too.
 - **A stylesheet another plugin adds late is now precached too**, for example the
   fonts file `laravel-vite-plugin` writes. Nothing to do.
 - **One missing file no longer stops the service worker from installing.** Each
   file is cached on its own. One that fails is skipped with a `console.warn`,
   and an error response is never cached. If the previous version had a copy of
   that file, the copy is kept. **What to do:** update and rebuild.
+- **The build works on Vite 8 without esbuild installed.** Vite 8 no longer
+  brings esbuild with it, so the build stopped with "Cannot find package
+  'esbuild'". Vite itself now bundles your worker. **Affected:** apps on Vite 8
+  that do not have esbuild. **What to do:** update. If you added esbuild only for
+  this, you can remove it. What else changes in the worker:
+  - The `sw` path is read from the Vite root first, then from the current
+    directory as before.
+  - `import.meta.env` now holds your app's values; it was empty before.
+    `process.env.NODE_ENV` follows your build; it was always `"production"`.
+  - Your app's `resolve.alias` now works in the worker. tsconfig `paths` work on
+    Vite 8. **On Vite 7 and older, a worker that imports through an alias found
+    only in tsconfig `paths` now fails to build:** add that alias to
+    `resolve.alias`.
 - **No `sw.js` or web manifest in the server output** when one Vite build makes
   both the client and the server bundle with shared plugins. Nothing to do.
 - `sw.js` and the web manifest are now added to the bundle after other plugins'

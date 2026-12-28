@@ -103,6 +103,19 @@ On `install` the precache fills; on `activate` stale caches (anything not keyed
 by the current version) are deleted and clients claimed. A `SKIP_WAITING`
 message triggers `skipWaiting()` — that's what `usePwaUpdate().reload()` sends.
 
+### Serving `sw.js`
+
+The name `sw.js` stays the same from build to build, but the list inside it
+belongs to one build. So:
+
+- **Copy it again after every build** if you serve it from somewhere other than
+  the build folder, such as the site root.
+- **Serve it with a header that makes browsers and CDNs check it again**, for
+  example `Cache-Control: no-cache`. Never use `immutable` or a long `max-age`,
+  even if the rest of your build folder has them.
+
+Otherwise visitors keep an old worker whose list names files that are gone.
+
 ## 3. Wire the React layer
 
 ```tsx

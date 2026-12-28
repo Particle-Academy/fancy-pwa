@@ -92,9 +92,13 @@ import {
 
 precache(["/", "/offline.html"]); // app shell + the injected build assets
 
-registerRoute(/\/api\//, networkFirst({ ttl: 60_000 }));
-registerRoute(/\.(png|jpg|svg|woff2)$/, cacheFirst({ max: 60 }));
-registerRoute((req) => req.mode === "navigate", staleWhileRevalidate());
+const localPath = (req: Request, pattern: RegExp) => {
+  const url = new URL(req.url);
+  return url.origin === self.location.origin && req.mode !== "navigate" && pattern.test(url.pathname);
+};
+registerRoute((req) => localPath(req, /^\/api\//), networkFirst({ ttl: 60_000 }));
+registerRoute((req) => localPath(req, /\.(png|jpg|svg|woff2)$/), cacheFirst({ max: 60 }));
+registerRoute((req) => req.mode === "navigate" && new URL(req.url).origin === self.location.origin, staleWhileRevalidate());
 
 offlineFallback("/offline.html");
 ```
@@ -102,6 +106,37 @@ offlineFallback("/offline.html");
 On `install` the precache fills; on `activate` stale caches (anything not keyed
 by the current version) are deleted and clients claimed. A `SKIP_WAITING`
 message triggers `skipWaiting()` — that's what `usePwaUpdate().reload()` sends.
+
+Serve the built app online once and wait for the worker to activate. Both an
+online reload and a later offline reload can then load the shell and its hashed
+assets, including precached assets that have never been requested through the
+worker. Put a real `offline.html` in the app's public folder for unvisited pages.
+
+- A registered route takes priority. Without one, an exact URL in this build's
+  precache is served from there, otherwise the request goes to the network.
+  Query strings are part of the URL; a different query is a different entry.
+- A `RegExp` matcher is tested against the **whole request URL**, including its
+  origin and query, for compatibility. The example uses function matchers to
+  cache only same-origin API and asset paths, excluding navigations. A query
+  such as `/search?q=logo.png` must not make an asset rule cache the page.
+- The default strategies read their runtime cache, then this build's registered
+  precache entries. Network-first still tries the network first, and
+  stale-while-revalidate still refreshes in the background. Network responses
+  are written to runtime; precache hits are never copied there or evicted by
+  `cacheFirst({ max })`. An explicit `cacheName` keeps reads and writes confined
+  to that cache, without the default precache lookup.
+- `offlineFallback` applies only to failed **navigations**. Scripts, styles,
+  images, fonts and fetch requests fail normally when unavailable; they never
+  receive HTML in place of their expected content. Online unmatched requests
+  reach the network rather than the offline page.
+- Non-GET, Range and `cache: "only-if-cached"` requests are left to the browser.
+  Unmatched cross-origin requests are also left alone; explicit cross-origin
+  routes and precache entries remain supported.
+- Request handling reads only the active build's precache, never a waiting or
+  old build's cache. A partial install keeps the entries it could fetch and
+  warns about gaps. During installation only, the existing recovery of an
+  identical URL from an older precache remains; missing hashed assets are not
+  substituted with another build's files. Once activated, old caches are removed.
 
 ### Serving `sw.js`
 
@@ -111,8 +146,12 @@ belongs to one build. So:
 - **Copy it again after every build** if you serve it from somewhere other than
   the build folder, such as the site root.
 - **Serve it with a header that makes browsers and CDNs check it again**, for
-  example `Cache-Control: no-cache`. Never use `immutable` or a long `max-age`,
-  even if the rest of your build folder has them.
+  example `Cache-Control: no-store`. `no-cache` allows revalidation, so it only
+  works with reliable validators: on hosts that give static files the same
+  timestamp and derive ETags from size and date, two different workers of the
+  same size can get the same validator and an incorrect 304. Use `no-store` on
+  those hosts. Never use `immutable` or a long `max-age`, even if the rest of your
+  build folder has them.
 
 Otherwise visitors keep an old worker whose list names files that are gone.
 

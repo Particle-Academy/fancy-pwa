@@ -15,6 +15,21 @@ upgrading.
 
 ## [Unreleased]
 
+### Fixed
+
+- The default service-worker strategies now read this build's precache after
+  their runtime cache, preserving network-first and background refresh order.
+  Unmatched precached assets are served directly; other unmatched requests use
+  the network. This fixes missing assets on the first offline reload and the
+  README example returning offline HTML for scripts even while online. Explicit
+  `cacheName` behavior is unchanged; precache hits are never copied into runtime
+  or trimmed by its entry limit. **What to do:** update and rebuild the worker.
+- `offlineFallback` now answers failed navigations only. Unavailable scripts,
+  styles, images, fonts and fetches fail instead of receiving HTML. Non-GET,
+  Range, cache-only and unmatched cross-origin requests are left to the browser.
+  **What to do:** update and rebuild; if an app deliberately needs a custom
+  response for an asset, provide that behavior in its route strategy.
+
 ## 0.3.0 — 2026-12-27
 
 ### Changed

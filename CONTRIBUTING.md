@@ -22,6 +22,19 @@ npm test            # vitest run
 - `@particle-academy/fancy-auto-common` is a lazily imported optional peer:
   absent, the activity broadcast is a silent no-op.
 
+The production-worker browser check is `node scripts/check-offline.mjs` after
+`npm run build`. It copies the worker example directly from README.md, builds
+two apps, and checks online/offline reloads, a cold precached asset, an update
+and a partial install. Use an already-installed Playwright module and browser:
+set `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_BROWSERS_PATH` if they are not on the
+normal module/browser paths. No browser or package is installed by the check.
+`PWA_RESULTS_DIR` selects a fresh results directory; `VITE_MODULE` optionally
+selects another installed Vite package for both the app and worker builds.
+The check owns its temporary loopback servers and closes them and the browser
+in `finally`. Chromium 159 crashes on `only-if-cached` even with a bare
+pass-through worker, so that browser case is reported as unverified; the
+dispatcher unit tests cover it in both request modes.
+
 ## Changelog
 
 Update `CHANGELOG.md` (`## [Unreleased]`) in the same commit as the change.

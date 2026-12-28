@@ -9,7 +9,7 @@
  *   registerRoute(matcher, strat)  route fetches to a strategy
  *   networkFirst / cacheFirst /
  *     staleWhileRevalidate         the three classic strategies
- *   offlineFallback(url)           serve a fallback when everything fails
+ *   offlineFallback(url)           serve a fallback when a navigation fails
  *
  * On `install` the precache is filled; on `activate` stale caches (any not
  * keyed by the current version) are deleted and clients claimed.
@@ -46,6 +46,7 @@ interface Route {
 const routes: Route[] = [];
 let fallbackUrl: string | null = null;
 let precacheUrls: string[] = [];
+let precacheAddresses = new Set<string>();
 
 function matches(matcher: RouteMatcher, request: Request): boolean {
   return matcher instanceof RegExp ? matcher.test(request.url) : matcher(request);
@@ -64,6 +65,14 @@ function currentCacheNames(): string[] {
 export function precache(urls: string[] = []): void {
   const injected = sw.__FANCY_PRECACHE ?? [];
   precacheUrls = Array.from(new Set([...injected, ...urls]));
+  precacheAddresses = new Set(precacheUrls.flatMap((url) => {
+    try {
+      return [new URL(url, sw.location.href).href];
+    } catch {
+      // A bad install entry must not prevent the rest of a partial install.
+      return [];
+    }
+  }));
 }
 
 /** Register a route → strategy. Routes are tested in registration order. */
@@ -71,9 +80,18 @@ export function registerRoute(matcher: RouteMatcher, strategy: Strategy): void {
   routes.push({ matcher, strategy });
 }
 
-/** Set a fallback URL served when a navigation/request can't be satisfied. */
+/** Set a fallback URL served only when a navigation can't be satisfied. */
 export function offlineFallback(url: string): void {
   fallbackUrl = url;
+}
+
+async function matchPrecache(request: Request): Promise<Response | undefined> {
+  if (!precacheAddresses.has(request.url)) return undefined;
+  return (await caches.open(PRECACHE_NAME)).match(request);
+}
+
+async function matchCache(cache: Cache, request: Request, usePrecache: boolean): Promise<Response | undefined> {
+  return (await cache.match(request)) ?? (usePrecache ? matchPrecache(request) : undefined);
 }
 
 // ---- strategies -----------------------------------------------------------
@@ -91,7 +109,7 @@ export function networkFirst(options: { ttl?: number; cacheName?: string } = {})
       if (fresh && fresh.ok) await cache.put(request, stamp(fresh.clone()));
       return fresh;
     } catch {
-      const cached = await cache.match(request);
+      const cached = await matchCache(cache, request, options.cacheName === undefined);
       if (cached && !isStale(cached, ttl)) return cached;
       if (cached) return cached; // stale but better than nothing offline
       throw new Error(`networkFirst: no response for ${request.url}`);
@@ -107,7 +125,7 @@ export function cacheFirst(options: { max?: number; cacheName?: string } = {}): 
   const { max, cacheName = RUNTIME_NAME } = options;
   return async (request) => {
     const cache = await caches.open(cacheName);
-    const cached = await cache.match(request);
+    const cached = await matchCache(cache, request, options.cacheName === undefined);
     if (cached) return cached;
     const fresh = await fetch(request);
     if (fresh && fresh.ok) {
@@ -126,7 +144,7 @@ export function staleWhileRevalidate(options: { cacheName?: string } = {}): Stra
   const { cacheName = RUNTIME_NAME } = options;
   return async (request) => {
     const cache = await caches.open(cacheName);
-    const cached = await cache.match(request);
+    const cached = await matchCache(cache, request, options.cacheName === undefined);
     const network = fetch(request)
       .then((res) => {
         if (res && res.ok) void cache.put(request, res.clone());
@@ -229,22 +247,23 @@ sw.addEventListener("message", (event) => {
 sw.addEventListener("fetch", (event) => {
   const e = event as FetchEvent;
   const { request } = e;
-  if (request.method !== "GET") return;
+  if (request.method !== "GET" || request.headers.has("range") || request.cache === "only-if-cached") return;
 
   const route = routes.find((r) => matches(r.matcher, request));
-  if (!route && !fallbackUrl) return; // let the browser handle it
+  const navigation = request.mode === "navigate" && new URL(request.url).origin === sw.location.origin;
+  if (!route && !precacheAddresses.has(request.url) && !(navigation && fallbackUrl)) return;
 
   e.respondWith(
     (async () => {
       try {
         if (route) return await route.strategy(request);
-        throw new Error("no route");
+        return (await matchPrecache(request)) ?? (await fetch(request));
       } catch {
-        if (fallbackUrl) {
+        if (navigation && fallbackUrl) {
           const cache = await caches.open(PRECACHE_NAME);
           const fb = await cache.match(fallbackUrl);
           if (fb) return fb;
-          return fetch(fallbackUrl);
+          return fetch(fallbackUrl).catch(() => Response.error());
         }
         return Response.error();
       }

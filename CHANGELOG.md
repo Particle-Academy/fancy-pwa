@@ -15,6 +15,15 @@ upgrading.
 
 ## [Unreleased]
 
+## 0.3.0 — 2026-12-27
+
+### Changed
+
+- **BREAKING on Vite 7 and older, for a rare setup:** a worker that imports through an
+  alias found only in tsconfig `paths` no longer builds. The build stops and names
+  the import. **What to do:** add that alias to `resolve.alias`. On Vite 8, or
+  without such an alias, do nothing.
+
 ### Fixed
 
 - **The service worker's precache list only names files the build wrote.** The
@@ -42,9 +51,7 @@ upgrading.
   - `import.meta.env` now holds your app's values; it was empty before.
     `process.env.NODE_ENV` follows your build; it was always `"production"`.
   - Your app's `resolve.alias` now works in the worker. tsconfig `paths` work on
-    Vite 8. **On Vite 7 and older, a worker that imports through an alias found
-    only in tsconfig `paths` now fails to build:** add that alias to
-    `resolve.alias`.
+    Vite 8 only; see Changed above.
 - **No `sw.js` or web manifest in the server output** when one Vite build makes
   both the client and the server bundle with shared plugins. Nothing to do.
 - `sw.js` and the web manifest are now added to the bundle after other plugins'

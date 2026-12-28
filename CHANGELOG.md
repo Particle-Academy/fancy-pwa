@@ -15,6 +15,29 @@ upgrading.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The service worker's precache list only names files the build wrote.** The
+  list was read before Vite and other plugins had finished with the output, so
+  it could name a file that was renamed or dropped afterwards. One known case:
+  Vite 6 with `build.sourcemap` on and a CSS file as an input. The list is now
+  read last and checked against the files on disk. **What to do:** if your app's
+  worker never installs because a listed file answers 404, update this package
+  and rebuild. If you copy `sw.js` somewhere else, copy it again after every
+  build: the names in it belong to that one build.
+- **A stylesheet another plugin adds late is now precached too**, for example the
+  fonts file `laravel-vite-plugin` writes. Nothing to do.
+- **One missing file no longer stops the service worker from installing.** Each
+  file is cached on its own. One that fails is skipped with a `console.warn`,
+  and an error response is never cached. If the previous version had a copy of
+  that file, the copy is kept. **What to do:** update and rebuild.
+- **No `sw.js` or web manifest in the server output** when one Vite build makes
+  both the client and the server bundle with shared plugins. Nothing to do.
+- `sw.js` and the web manifest are now added to the bundle after other plugins'
+  ordinary `generateBundle` hooks. Nothing to do, unless a plugin of yours reads
+  them from the bundle there: give that hook `order: "post"` and list the plugin
+  after `fancyPwa()`.
+
 ## 0.2.1 — 2026-12-25
 
 ### Changed

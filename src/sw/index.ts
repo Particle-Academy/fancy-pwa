@@ -163,14 +163,41 @@ async function trim(cache: Cache, max: number): Promise<void> {
 
 // ---- lifecycle ------------------------------------------------------------
 
+/**
+ * Fill the precache one address at a time. `addAll` is all or nothing: one
+ * missing file would reject the install and the worker would never run.
+ * `cache.add` refuses a non-OK response, so an error page is never stored.
+ *
+ * Because the install now succeeds with a gap in it, `activate` goes on to
+ * delete the previous version's cache. Where that cache holds the address we
+ * could not fetch (an offline page during a deploy, say), keep that copy.
+ */
+async function fillPrecache(): Promise<void> {
+  const cache = await caches.open(PRECACHE_NAME);
+  const older = (await caches.keys()).filter(
+    (name) => name.startsWith("fancy-pwa-precache-") && name !== PRECACHE_NAME,
+  );
+  const carryOver = async (url: string): Promise<void> => {
+    for (const name of older) {
+      const copy = await (await caches.open(name)).match(url);
+      if (copy) return cache.put(url, copy);
+    }
+  };
+  await Promise.all(
+    precacheUrls.map((url) =>
+      cache.add(url).catch((error: unknown) => {
+        console.warn(`[fancy-pwa] could not precache ${url}; installing without it.`, error);
+        return carryOver(url).catch(() => undefined);
+      }),
+    ),
+  );
+}
+
 sw.addEventListener("install", (event) => {
   const e = event as ExtendableEvent;
   e.waitUntil(
     (async () => {
-      if (precacheUrls.length) {
-        const cache = await caches.open(PRECACHE_NAME);
-        await cache.addAll(precacheUrls);
-      }
+      if (precacheUrls.length) await fillPrecache();
       // New worker is ready; it still WAITS unless the app posts SKIP_WAITING.
     })(),
   );

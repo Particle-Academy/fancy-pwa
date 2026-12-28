@@ -15,7 +15,10 @@
  * Typed against Vite's `Plugin` via a peer import; `vite` is an OPTIONAL peer,
  * so importing this subpath only makes sense in a Vite build.
  */
-import type { Plugin } from "vite";
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import type { Plugin, Rollup } from "vite";
 
 /** Minimal Web App Manifest shape (the common fields apps actually set). */
 export interface WebAppManifest {
@@ -69,6 +72,11 @@ function hashOf(input: string): string {
 const REGISTER_SNIPPET = (swPath: string) =>
   `if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('${swPath}')})}`;
 
+// The two globals as they stand in the emitted worker, matched one at a time so
+// a minifier that joins the statements does not hide them.
+const PRECACHE_GLOBAL = /(__FANCY_PRECACHE=)\[(?:"(?:[^"\\]|\\.)*",?)*\]/;
+const VERSION_GLOBAL = /(__FANCY_VERSION=)"[^"]*"/;
+
 /**
  * The Fancy PWA Vite plugin. Heavy work runs only under `apply:"build"`.
  */
@@ -92,6 +100,33 @@ export function fancyPwa(options: FancyPwaPluginOptions): Plugin {
   let isSsr = false;
   const join = (b: string, p: string): string =>
     "/" + [b.replace(/^\/+|\/+$/g, ""), p.replace(/^\/+/, "")].filter(Boolean).join("/");
+
+  // A build that shares one plugin list between its client and server halves
+  // resolves the config once, so `isSsr` alone cannot tell the halves apart.
+  const isServer = (ctx: { environment?: { config: { consumer?: string } } }): boolean =>
+    isSsr || ctx.environment?.config.consumer === "server";
+
+  /**
+   * The APP SHELL: entry chunks + CSS only, not every lazy route chunk (those
+   * are runtime-cached on demand by the SW's staleWhileRevalidate). Keeps
+   * install fast + the cache lean.
+   */
+  const shellFiles = (bundle: Rollup.OutputBundle): string[] =>
+    Object.values(bundle)
+      .filter((item): boolean => {
+        if (item.fileName.endsWith(".map")) return false;
+        if (item.fileName === swDest || item.fileName === manifestDest) return false;
+        // A CSS input also produces an `isEntry` script with no code, which Vite
+        // removes from the bundle. It is normally gone by the time we look.
+        if (item.type === "chunk") return item.isEntry && (item.code?.trim().length ?? 0) > 0;
+        return item.fileName.endsWith(".css");
+      })
+      .map((item) => item.fileName);
+
+  const globalsFor = (files: string[]): { precache: string; version: string } => {
+    const urls = files.map((file) => join(base, file));
+    return { precache: JSON.stringify(urls), version: JSON.stringify(hashOf(urls.join("|"))) };
+  };
 
   return {
     name: "fancy-pwa",
@@ -123,60 +158,81 @@ export function fancyPwa(options: FancyPwaPluginOptions): Plugin {
     },
 
     /**
-     * Emit the manifest + the transformed, precache-injected SW. Runs once the
-     * client bundle's asset list is known.
+     * Emit the manifest + the transformed, precache-injected SW.
+     *
+     * `order: "post"` matters: Vite's own CSS step drops the empty script of a
+     * CSS input in an ordinary `generateBundle`, and other plugins add or rename
+     * files there. Reading the bundle earlier lists files that are never written.
      */
-    async generateBundle(_outputOptions, bundle) {
-      if (isSsr) return; // client build only — SSR chunks aren't browser-served
+    generateBundle: {
+      order: "post",
+      async handler(_outputOptions, bundle) {
+        if (isServer(this)) return; // client build only: SSR chunks aren't browser-served
 
-      // 1) Manifest.
-      this.emitFile({
-        type: "asset",
-        fileName: manifestDest,
-        source: JSON.stringify(manifest, null, 2),
-      });
+        // 1) Manifest.
+        this.emitFile({
+          type: "asset",
+          fileName: manifestDest,
+          source: JSON.stringify(manifest, null, 2),
+        });
 
-      // 2) Precache the APP SHELL — entry chunks + CSS only, not every lazy
-      //    route chunk (those are runtime-cached on demand by the SW's
-      //    staleWhileRevalidate). Keeps install fast + the cache lean.
-      const precache = Object.values(bundle)
-        .filter((item): boolean => {
-          if (item.fileName.endsWith(".map")) return false;
-          if (item.fileName === swDest || item.fileName === manifestDest) return false;
-          if (item.type === "chunk") {
-            // Entry chunks only — but skip CSS-only facade chunks. A CSS input
-            // (Laravel's app.css/showcase.css/…) produces an `isEntry` .js
-            // facade with empty code that Vite never writes to disk → a 404 that
-            // would reject cache.addAll. Real JS entries have code.
-            return item.isEntry && (item.code?.trim().length ?? 0) > 0;
-          }
-          return item.type === "asset" && item.fileName.endsWith(".css");
-        })
-        .map((item) => join(base, item.fileName));
-      const version = hashOf(precache.join("|"));
+        // 2) BUNDLE the app SW into a single classic-worker IIFE (inlining its
+        //    imports from `/sw` etc.) via esbuild, with the precache globals
+        //    injected as a banner. transform-only would leave bare ESM `import`s
+        //    that a classic service worker can't evaluate ("script evaluation
+        //    failed"). esbuild ships with Vite, so it's resolvable in a build.
+        const esbuild = await import("esbuild");
+        const { precache, version } = globalsFor(shellFiles(bundle));
+        const built = await esbuild.build({
+          entryPoints: [sw],
+          bundle: true,
+          format: "iife",
+          platform: "browser",
+          target: "es2020",
+          minify: true,
+          write: false,
+          banner: {
+            js: `globalThis.__FANCY_PRECACHE=${precache};globalThis.__FANCY_VERSION=${version};`,
+          },
+        });
+        const code = built.outputFiles?.[0]?.text ?? "";
 
-      // 3) BUNDLE the app SW into a single classic-worker IIFE (inlining its
-      //    imports from `/sw` etc.) via esbuild, with the precache globals
-      //    injected as a banner. transform-only would leave bare ESM `import`s
-      //    that a classic service worker can't evaluate ("script evaluation
-      //    failed"). esbuild ships with Vite, so it's resolvable in a build.
-      const esbuild = await import("esbuild");
-      const injected =
-        `globalThis.__FANCY_PRECACHE=${JSON.stringify(precache)};` +
-        `globalThis.__FANCY_VERSION=${JSON.stringify(version)};`;
-      const built = await esbuild.build({
-        entryPoints: [sw],
-        bundle: true,
-        format: "iife",
-        platform: "browser",
-        target: "es2020",
-        minify: true,
-        write: false,
-        banner: { js: injected },
-      });
-      const code = built.outputFiles?.[0]?.text ?? "";
+        this.emitFile({ type: "asset", fileName: swDest, source: code });
+      },
+    },
 
-      this.emitFile({ type: "asset", fileName: swDest, source: code });
+    /**
+     * The written output has the last word. A plugin whose own late hook ran
+     * after ours can still have renamed or removed a file, so check the list
+     * against the disk and correct it inside the worker when it differs. Usually
+     * nothing differs and the worker is left exactly as it was written.
+     */
+    writeBundle: {
+      order: "post",
+      sequential: true,
+      async handler(outputOptions, bundle) {
+        if (isServer(this)) return;
+        const dir = resolve(outputOptions.dir ?? dirname(outputOptions.file ?? ""));
+        const swFile = resolve(dir, swDest);
+        if (!existsSync(swFile)) return; // another plugin took the worker away
+
+        const files: string[] = [];
+        for (const file of shellFiles(bundle)) {
+          if (existsSync(resolve(dir, file))) files.push(file);
+          else this.warn(`${file} is not in the build output, so ${swDest} does not precache it.`);
+        }
+
+        const { precache, version } = globalsFor(files);
+        const before = await readFile(swFile, "utf8");
+        if (!PRECACHE_GLOBAL.test(before) || !VERSION_GLOBAL.test(before)) {
+          this.warn(`${swDest} was rewritten by another plugin, so its precache list could not be checked.`);
+          return;
+        }
+        const after = before
+          .replace(PRECACHE_GLOBAL, (_match, name: string) => name + precache)
+          .replace(VERSION_GLOBAL, (_match, name: string) => name + version);
+        if (after !== before) await writeFile(swFile, after);
+      },
     },
 
     configResolved(config) {
